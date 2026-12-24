@@ -50,6 +50,11 @@ def main(argv=None) -> int:
     i = sub.add_parser("info", help="show database metadata")
     i.add_argument("--db", default=default_db())
 
+    o = sub.add_parser("ocr", help="read the words in a photo with Tesseract")
+    o.add_argument("image", type=Path)
+    o.add_argument("--lang", "-l", choices=LANGS)
+    o.add_argument("--db", default=default_db())
+
     args = p.parse_args(argv)
 
     if args.cmd == "build":
@@ -84,6 +89,19 @@ def main(argv=None) -> int:
     if args.cmd == "serve":
         from . import web
         web.serve(db, args.host, args.port)
+        return 0
+    if args.cmd == "ocr":
+        from . import ocr
+        try:
+            text = ocr.read_text(args.image.read_bytes(), args.lang)
+            tess = ocr.version()
+        except (OSError, ocr.OcrError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        found = [w for w in ocr.words(text) if query.languages_of(db, w)]
+        print(text.strip())
+        print(f"Na base: {', '.join(found) if found else '—'}")
+        print(f"Fonte: OCR por Tesseract {tess} de {args.image.name}; texto não verificado.")
         return 0
 
     word = args.word[-1] if args.mode == "adjetivo" else " ".join(args.word)

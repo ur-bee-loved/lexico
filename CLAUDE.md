@@ -14,6 +14,7 @@
 - Two machines. The laptop downloads the kaikki.org extracts and builds `lexico.db` (`python -m lexico build`). The Raspberry Pi (2B or 3B, 1 GB RAM) only reads the finished database.
 - No LLM anywhere. Everything the Pi prints comes from the database or from a fixed rule in the code.
 - Runtime code (everything the Pi runs) uses the Python 3.13+ standard library only: `sqlite3`, `http.server`, `argparse`. No third-party packages on the Pi.
+- One exception: the photo page calls the `tesseract-ocr` system package with `subprocess`. Its text is always labelled as unverified OCR.
 - Languages: pt, es, de, fr, en.
 - Sources, both from kaikki.org (Wiktextract):
   - English Wiktionary extracts: etymology templates, morphemes, syllables, inflected forms, cognates. Glosses in English.
@@ -31,6 +32,7 @@ lexico/
   render.py    the four output formats of the lexico skill
   cli.py       command line
   web.py       http.server page
+  ocr.py       Tesseract call and word list for the photo page
 tests/         pytest, against hand-written fixtures shaped like real records
 deploy/        systemd unit for the web page
 fetch.sh       downloads the extracts (laptop only)
