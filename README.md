@@ -64,6 +64,9 @@ Measured in the cloud container used for development, not on a laptop:
 On a Fedora laptop, Portuguese only (November 2026): 53 s, 21 MB peak RAM,
 155 MB database, 637,259 entries.
 
+On an Arch laptop, Portuguese and English (December 2026): 149 s, 41 MB peak
+RAM, 695 MB database, 2,142,807 entries (en 1,503,997, pt 638,810).
+
 The five-language database holds 3.7 million entries. It fits on any SD card
 that holds Raspberry Pi OS; to make it smaller, fetch and build fewer
 languages (English alone is about half of the input).
@@ -71,8 +74,8 @@ languages (English alone is about half of the input).
 ### Raspberry Pi: copy and run
 
 ```sh
-rsync -av --exclude data --exclude '*.db' ./ pi@raspberrypi.local:lexico/
-rsync -av --progress lexico.db pi@raspberrypi.local:lexico/
+rsync -av --exclude data --exclude '*.db' --exclude .git --exclude __pycache__ ./ pi@raspberrypi.local:lexico/
+rsync -av --partial --progress lexico.db pi@raspberrypi.local:lexico/
 ssh pi@raspberrypi.local
 cd lexico
 python3 -m lexico formas anjo -l pt
@@ -80,7 +83,8 @@ python3 -m lexico serve --host 0.0.0.0 --port 8080
 ```
 
 Raspberry Pi OS Lite already has Python 3 with `sqlite3`; nothing else needs
-installing. To keep the web page running:
+installing on the Pi for lexico. `rsync` must be installed on both machines
+(it is not always installed on the laptop). To keep the web page running:
 
 ```sh
 sudo cp deploy/lexico-web.service /etc/systemd/system/
@@ -93,9 +97,23 @@ yours differ. The page is at `http://<pi>:8080/`, and `/txt?w=anjo&m=formas&l=pt
 returns plain text for `curl`. There is no authentication: keep it on the LAN.
 
 Lookups averaged 1.1 ms on the five-language database on the development
-machine. It has not been measured on a Pi; expect it to be several times
-slower, which should still be well under a second. The first query after boot
-will be slower while the SD card is read.
+machine. On a Raspberry Pi 1 Model B (one 700 MHz core, Raspberry Pi OS Lite
+on Trixie, Python 3.13.5) with the pt + en database, measured once each in
+December 2026:
+
+| | Time |
+|---|---|
+| `python3 -c pass` (Python start-up alone) | 0.48 s |
+| CLI, `desconstruir sombrinha`, first run | 2.1 s |
+| CLI, same command again; `formas angel` | 1.6 s |
+| Web, `/txt?w=sombrinha&m=desconstruir&l=pt` from the laptop over 10 Mbit Ethernet | 49–70 ms |
+
+Almost all of the CLI time is user CPU (starting Python and importing the
+modules), not reading the database, so on a slow Pi use the web page, which
+pays that cost once. The Pi 1 is below the 2B/3B this was written for and
+works; the 2B/3B have not been measured.
+
+The 695 MB database took about 10 minutes to copy at 10 Mbit with `rsync`.
 
 ## Sources
 
