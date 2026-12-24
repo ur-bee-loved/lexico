@@ -1,14 +1,45 @@
 from __future__ import annotations
 
+import email.policy
 import html
 import threading
+from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
-from . import render
+from . import ocr, query, render
 from .text import LANGS
 
 MODE_LABELS = {"desconstruir": "Desconstruir", "adjetivo": "Adjetivo", "sinonimo": "Sinônimos", "formas": "Outras formas"}
+MAX_UPLOAD = 12 * 1024 * 1024
+
+SCRIPT = """<script>
+document.getElementById("foto").addEventListener("submit", async (ev) => {
+  const form = ev.target, file = form.foto.files[0];
+  if (!file || !window.createImageBitmap) return;
+  ev.preventDefault();
+  const button = form.querySelector("button");
+  button.disabled = true;
+  button.textContent = "Lendo… (pode levar um minuto)";
+  try {
+    const img = await createImageBitmap(file, {imageOrientation: "from-image"});
+    const scale = Math.min(1, 2000 / Math.max(img.width, img.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(img.width * scale);
+    canvas.height = Math.round(img.height * scale);
+    canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((done) => canvas.toBlob(done, "image/jpeg", 0.9));
+    const data = new FormData(form);
+    data.set("foto", blob, "foto.jpg");
+    const res = await fetch(form.action, {method: "POST", body: data});
+    document.open();
+    document.write(await res.text());
+    document.close();
+  } catch (err) {
+    form.submit();
+  }
+});
+</script>"""
 
 PAGE = """<!doctype html>
 <html lang="pt">
@@ -32,7 +63,11 @@ input[name=w] {{ flex: 1 1 12rem; min-width: 0; }}
 button {{ border-color: var(--accent); color: var(--accent); cursor: pointer; }}
 pre {{ white-space: pre-wrap; word-break: break-word; border-top: 1px solid var(--line); padding-top: 1rem;
   font: 15px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }}
-.msg {{ color: var(--muted); }}
+.msg, .unknown {{ color: var(--muted); }}
+input[type=file] {{ flex: 1 1 12rem; min-width: 0; }}
+.words {{ line-height: 2; }}
+.words a, .words span {{ margin-right: .7rem; }}
+a {{ color: var(--accent); }}
 </style>
 </head>
 <body><main>
@@ -43,8 +78,16 @@ pre {{ white-space: pre-wrap; word-break: break-word; border-top: 1px solid var(
 <select name="l">{langs}</select>
 <button type="submit">Consultar</button>
 </form>
+<form method="post" action="/foto" enctype="multipart/form-data" id="foto">
+<input type="file" name="foto" accept="image/*" capture="environment" required>
+<select name="m">{modes}</select>
+<select name="l">{langs}</select>
+<button type="submit">Ler foto</button>
+</form>
 {result}
-</main></body></html>
+</main>
+{script}
+</body></html>
 """
 
 
@@ -55,8 +98,59 @@ def options(values, labels, selected) -> str:
     )
 
 
+def parse_multipart(ctype: str, body: bytes) -> dict[str, bytes]:
+    head = b"Content-Type: " + ctype.encode("latin-1") + b"\r\n\r\n"
+    msg = BytesParser(policy=email.policy.HTTP).parsebytes(head + body)
+    if not msg.is_multipart():
+        return {}
+    fields = {}
+    for part in msg.iter_parts():
+        name = part.get_param("name", header="content-disposition")
+        if name:
+            fields[name] = part.get_payload(decode=True) or b""
+    return fields
+
+
 def make_handler(db):
     lock = threading.Lock()
+    ocr_lock = threading.Lock()
+
+    def in_base(word: str, lang: str | None) -> bool:
+        langs = query.languages_of(db, word)
+        return lang in langs if lang else bool(langs)
+
+    def foto_result(text: str, mode: str, lang: str | None) -> str:
+        found = ocr.words(text)
+        with lock:
+            known = {w for w in found if in_base(w, lang)}
+        items = []
+        for w in found:
+            if w in known:
+                href = "/?" + urlencode({"w": w, "m": mode, **({"l": lang} if lang else {})})
+                items.append(f'<a href="{html.escape(href)}">{html.escape(w)}</a>')
+            else:
+                items.append(f'<span class="unknown">{html.escape(w)}</span>')
+        words = " ".join(items) if items else '<span class="msg">Nenhuma palavra reconhecida na foto.</span>'
+        try:
+            source = f"Fonte: OCR por Tesseract {ocr.version()} de foto enviada; texto não verificado."
+        except ocr.OcrError:
+            source = "Fonte: OCR por Tesseract de foto enviada; texto não verificado."
+        return (
+            '<p class="msg">Texto lido por OCR, não verificado. Palavras em cinza não estão na base '
+            "(muitas vezes são erros de leitura).</p>\n"
+            f"<pre>{html.escape(text.strip())}</pre>\n"
+            f'<p class="words">{words}</p>\n'
+            f'<p class="msg">{html.escape(source)}</p>'
+        )
+
+    def page(word: str, mode: str, lang: str | None, result: str) -> str:
+        return PAGE.format(
+            word=html.escape(word),
+            modes=options(render.MODES, MODE_LABELS, mode),
+            langs=options(("",) + LANGS, {"": "língua: automática"}, lang or ""),
+            result=result,
+            script=SCRIPT,
+        )
 
     def answer(mode: str, word: str, lang: str | None) -> tuple[int, str]:
         with lock:
@@ -102,13 +196,35 @@ def make_handler(db):
                 status, text = answer(mode, word, lang)
                 cls = "" if status == 200 else ' class="msg"'
                 result = f"<pre{cls}>{html.escape(text)}</pre>"
-            page = PAGE.format(
-                word=html.escape(word),
-                modes=options(render.MODES, MODE_LABELS, mode),
-                langs=options(("",) + LANGS, {"": "língua: automática"}, lang or ""),
-                result=result,
-            )
-            self.send(200, page, "text/html")
+            self.send(200, page(word, mode, lang, result), "text/html")
+
+        def do_POST(self):
+            if urlparse(self.path).path != "/foto":
+                return self.send(404, "não encontrado\n", "text/plain")
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if length > MAX_UPLOAD:
+                self.close_connection = True
+                return self.send(413, f"foto grande demais (máximo {MAX_UPLOAD // 2**20} MB)\n", "text/plain")
+            ctype = self.headers.get("Content-Type", "")
+            if length <= 0 or not ctype.startswith("multipart/form-data"):
+                return self.send(400, "envie a foto pelo formulário (multipart/form-data)\n", "text/plain")
+            fields = parse_multipart(ctype, self.rfile.read(length))
+            mode = fields.get("m", b"").decode("utf-8", "replace")
+            mode = mode if mode in render.MODES else "desconstruir"
+            lang = fields.get("l", b"").decode("utf-8", "replace")
+            lang = lang if lang in LANGS else None
+            image = fields.get("foto")
+            if not image:
+                return self.send(400, page("", mode, lang, '<p class="msg">Nenhuma foto recebida.</p>'), "text/html")
+            try:
+                with ocr_lock:
+                    text = ocr.read_text(image, lang)
+            except ocr.OcrError as exc:
+                return self.send(500, page("", mode, lang, f'<p class="msg">{html.escape(str(exc))}</p>'), "text/html")
+            self.send(200, page("", mode, lang, foto_result(text, mode, lang)), "text/html")
 
     return Handler
 

@@ -50,7 +50,7 @@ def test_web_page_and_text(server):
 
 def test_web_escapes_input(server):
     _, body = fetch(server + "/?w=%3Cscript%3E&m=formas&l=pt")
-    assert "<script>" not in body and "&lt;script&gt;" in body
+    assert body.count("<script>") == 1 and "&lt;script&gt;" in body
 
 
 def test_web_not_found(server):

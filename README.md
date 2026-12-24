@@ -128,6 +128,37 @@ reading of the licence, not legal advice.
   same Latin, Greek or Germanic term. *sábio* (lat. *sapidus*) and *sapiente*
   (lat. *sapiens*) are not linked, although both go back to *sapere*.
 
+## Foto (OCR)
+
+The web page can read the words in a photo: the second form ("Ler foto")
+opens the phone camera, the Pi runs [Tesseract](https://github.com/tesseract-ocr/tesseract)
+on the picture, and each word found in the database becomes a link to the
+chosen mode. Words not in the database are shown in grey; they are often
+reading mistakes. The photo is written to a temporary file for Tesseract and
+deleted right after; nothing is kept.
+
+Tesseract is the one program outside the Python standard library that the Pi
+uses, called with `subprocess`. Install it with the models for the languages
+you photograph:
+
+```sh
+sudo apt install tesseract-ocr tesseract-ocr-por   # tesseract-ocr-eng comes with it
+```
+
+With "língua: automática" every installed model among lexico's languages is
+used (`por+eng`), which is slower than choosing one. Before uploading, the page
+shrinks the photo to 2000 px on its long side; without JavaScript the full
+photo is sent (up to 12 MB). Only one photo is read at a time. To time it
+without the web page:
+
+```sh
+python3 -m lexico ocr foto.jpg -l pt
+```
+
+The text is OCR output, not verified, and the `Fonte:` line says so. Accents
+are the usual casualty (*é* read as *e*, *ç* as *c*). Tesseract's speed on the
+Pi 1 has not been measured yet; on the laptop a two-line test image took 0.5 s.
+
 ## How morphemes are found
 
 1. The English Wiktionary's own split (`{{ety|...|:af|...}}`, `{{af}}`,
@@ -194,6 +225,7 @@ lexico/
   render.py    the four output formats
   cli.py       command line
   web.py       http.server page
+  ocr.py       Tesseract call and word list for the photo page
 tests/         pytest, with hand-written fixtures shaped like real records
 deploy/        systemd unit
 fetch.sh       downloads the extracts
